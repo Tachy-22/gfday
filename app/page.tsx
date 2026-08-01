@@ -9,11 +9,13 @@ import {
   useInView, useScroll, useTransform,
   type MotionProps,
 } from "framer-motion";
+import YouTube, { YouTubeEvent, YouTubePlayer } from "react-youtube";
+import { v4 as uuidv4 } from "uuid";
 
 /* ============================================================
    TYPES
    ============================================================ */
-interface TemplateData {
+export interface TemplateData {
   coupleNames: string;
   headline:    string;
   tagline:     string;
@@ -30,10 +32,12 @@ interface TemplateData {
   closingFrom: string;
 }
 
-interface Photos {
+export interface Photos {
   photo1: string | null;
   photo2: string | null;
   photo3: string | null;
+  photo4: string | null;
+  photo5: string | null;
 }
 
 /* ============================================================
@@ -96,27 +100,65 @@ const EDITOR_SECTIONS = [
    ANIMATION PRESETS
    ============================================================ */
 const ease = [0.22, 1, 0.36, 1] as const;
+const easeOut = [0.16, 1, 0.3, 1] as const;
 
-const fadeUp = (delay = 0, y = 28): MotionProps => ({
-  initial: { opacity: 0, y },
-  whileInView: { opacity: 1, y: 0 },
-  viewport: { once: true, amount: 0.15 },
-  transition: { duration: 0.72, ease, delay },
+/* Cinematic fade-up with blur */
+const fadeUp = (delay = 0, y = 40): MotionProps => ({
+  initial: { opacity: 0, y, filter: 'blur(4px)' },
+  whileInView: { opacity: 1, y: 0, filter: 'blur(0px)' },
+  viewport: { once: true, amount: 0.12 },
+  transition: { duration: 1.2, ease: easeOut, delay },
 });
 
 const fadeIn = (delay = 0): MotionProps => ({
   initial: { opacity: 0 },
   whileInView: { opacity: 1 },
   viewport: { once: true, amount: 0.15 },
-  transition: { duration: 0.6, ease, delay },
+  transition: { duration: 1.0, ease, delay },
 });
 
+/* Photo reveal — clip from bottom */
 const scaleReveal = (delay = 0): MotionProps => ({
-  initial: { opacity: 0, scale: 0.93, y: 20 },
-  whileInView: { opacity: 1, scale: 1, y: 0 },
-  viewport: { once: true, amount: 0.1 },
-  transition: { duration: 0.8, ease, delay },
+  initial: { opacity: 0, scale: 0.88, y: 48, rotateX: 8 },
+  whileInView: { opacity: 1, scale: 1, y: 0, rotateX: 0 },
+  viewport: { once: true, amount: 0.08 },
+  transition: { duration: 1.4, ease: easeOut, delay },
 });
+
+/* Slide in from the side */
+const slideIn = (delay = 0, dir: 'left' | 'right' = 'left'): MotionProps => ({
+  initial: { opacity: 0, x: dir === 'left' ? -60 : 60 },
+  whileInView: { opacity: 1, x: 0 },
+  viewport: { once: true, amount: 0.12 },
+  transition: { duration: 1.1, ease: easeOut, delay },
+});
+
+/* Word-by-word text reveal helper */
+function AnimatedWords({ text, className, delay = 0, as: Tag = 'p' }: {
+  text: string;
+  className?: string;
+  delay?: number;
+  as?: React.ElementType;
+}) {
+  const words = text.split(' ');
+  const El = Tag as any;
+  return (
+    <El className={className} style={{ overflow: 'visible' }}>
+      {words.map((word, i) => (
+        <motion.span
+          key={i}
+          style={{ display: 'inline-block', marginRight: '0.28em', willChange: 'transform, opacity' }}
+          initial={{ opacity: 0, y: 22, filter: 'blur(3px)' }}
+          whileInView={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+          viewport={{ once: true, amount: 0.2 }}
+          transition={{ duration: 0.7, ease: easeOut, delay: delay + i * 0.06 }}
+        >
+          {word}
+        </motion.span>
+      ))}
+    </El>
+  );
+}
 
 /* ============================================================
    HELPERS
@@ -179,33 +221,49 @@ const XIcon = () => (
    PHOTO SLOT — PREVIEW (animated, click to upload)
    ============================================================ */
 function PreviewPhotoSlot({
-  src, onUpload, style,
+  src, onUpload, style, sessionId, isViewMode
 }: {
   src: string | null;
   onUpload: (url: string) => void;
   style?: React.CSSProperties;
+  sessionId?: string;
+  isViewMode?: boolean;
 }) {
   const ref = useRef<HTMLInputElement>(null);
+  const [loading, setLoading] = useState(false);
 
-  const handleFile = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
-    const r = new FileReader();
-    r.onload = (ev) => ev.target?.result && onUpload(ev.target.result as string);
-    r.readAsDataURL(f);
+    setLoading(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', f);
+      if (sessionId) formData.append('sessionId', sessionId);
+      const res = await fetch('/api/upload', { method: 'POST', body: formData });
+      const data = await res.json();
+      if (data.url) onUpload(data.url);
+      else alert(data.error || 'Upload failed');
+    } catch (err) {
+      alert('Upload failed');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
     <div
-      className="preview-photo-slot"
+      className={`preview-photo-slot${isViewMode ? ' view-mode' : ''}`}
       style={style}
-      onClick={() => ref.current?.click()}
-      role="button"
+      onClick={() => !isViewMode && ref.current?.click()}
+      role={isViewMode ? undefined : "button"}
       tabIndex={0}
       onKeyDown={(e) => e.key === "Enter" && ref.current?.click()}
       aria-label="Click to upload photo"
     >
-      {src ? (
+      {loading ? (
+        <div className="photo-empty"><span className="photo-empty-label">Uploading...</span></div>
+      ) : src ? (
         <img src={src} alt="Memory" />
       ) : (
         <div className="photo-empty">
@@ -216,9 +274,11 @@ function PreviewPhotoSlot({
           <span className="photo-empty-label">Add photo</span>
         </div>
       )}
-      <div className="photo-hover-overlay">
-        <span className="photo-hover-label">Replace</span>
-      </div>
+      {!isViewMode && (
+        <div className="photo-hover-overlay">
+          <span className="photo-hover-label">Replace</span>
+        </div>
+      )}
       <input
         ref={ref} type="file" accept="image/*"
         style={{ display: "none" }} onChange={handleFile}
@@ -231,19 +291,34 @@ function PreviewPhotoSlot({
 /* ============================================================
    PHOTO SLOT — EDITOR
    ============================================================ */
-function EditorPhotoSlot({ src, onUpload }: { src: string | null; onUpload: (url: string) => void }) {
+function EditorPhotoSlot({ src, onUpload, sessionId }: { src: string | null; onUpload: (url: string) => void, sessionId?: string }) {
   const ref = useRef<HTMLInputElement>(null);
-  const handleFile = (e: ChangeEvent<HTMLInputElement>) => {
+  const [loading, setLoading] = useState(false);
+
+  const handleFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
-    const r = new FileReader();
-    r.onload = (ev) => ev.target?.result && onUpload(ev.target.result as string);
-    r.readAsDataURL(f);
+    setLoading(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', f);
+      if (sessionId) formData.append('sessionId', sessionId);
+      const res = await fetch('/api/upload', { method: 'POST', body: formData });
+      const data = await res.json();
+      if (data.url) onUpload(data.url);
+      else alert(data.error || 'Upload failed');
+    } catch (err) {
+      alert('Upload failed');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
     <button className="photo-slot-btn" type="button" onClick={() => ref.current?.click()}>
-      {src ? (
+      {loading ? (
+        <div className="photo-slot-overlay" style={{ opacity: 1 }}><span className="photo-slot-overlay-text">...</span></div>
+      ) : src ? (
         <>
           <img src={src} alt="" />
           <div className="photo-slot-overlay">
@@ -350,7 +425,7 @@ function DotNav({
 /* ============================================================
    STORY TEMPLATE
    ============================================================ */
-interface StoryTemplateProps {
+export interface StoryTemplateProps {
   data: TemplateData;
   photos: Photos;
   playing: boolean;
@@ -366,14 +441,16 @@ interface StoryTemplateProps {
   onVolumeChange: (v: number) => void;
   onPhotoUpload: (key: keyof Photos, url: string) => void;
   previewRef?: React.RefObject<HTMLDivElement | null>;
+  sessionId?: string;
+  isViewMode?: boolean;
 }
 
-function StoryTemplate(props: StoryTemplateProps) {
+export function StoryTemplate(props: StoryTemplateProps) {
   const {
     data, photos, playing, musicSrc, musicName,
     volume, currentTime, duration, progressPct, litBars,
     onTogglePlay, onSeek, onVolumeChange, onPhotoUpload,
-    previewRef,
+    previewRef, sessionId, isViewMode
   } = props;
 
   /* Active chapter tracking for dot nav */
@@ -424,62 +501,99 @@ function StoryTemplate(props: StoryTemplateProps) {
 
         {/* ============================== COVER ============================== */}
         <section id="s-cover" className="chapter-cover">
-          {/* Decorative background glyph */}
-          <div className="cover-bg-glyph" aria-hidden>♡</div>
+          {/* Slanted bold decorative hearts on left and right */}
+          <motion.div
+            className="cover-side-heart left"
+            aria-hidden
+            initial={{ opacity: 0, scale: 0.8, rotate: -24 }}
+            animate={{ opacity: 0.45, scale: 1, rotate: -24 }}
+            transition={{ duration: 1.8, ease: easeOut, delay: 0.1 }}
+          >
+            <svg width="260" height="260" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+            </svg>
+          </motion.div>
 
           <motion.div
+            className="cover-side-heart right"
+            aria-hidden
+            initial={{ opacity: 0, scale: 0.8, rotate: 24 }}
+            animate={{ opacity: 0.45, scale: 1, rotate: 24 }}
+            transition={{ duration: 1.8, ease: easeOut, delay: 0.1 }}
+          >
+            <svg width="260" height="260" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+            </svg>
+          </motion.div>
+
+          {/* Accent lines flanking the date */}
+          <motion.div
             className="cover-stamp"
-            initial={{ opacity: 0, x: -20 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.8, ease, delay: 0.2 }}
+            initial={{ opacity: 0, scaleX: 0.4 }}
+            animate={{ opacity: 1, scaleX: 1 }}
+            transition={{ duration: 1.1, ease: easeOut, delay: 0.3 }}
           >
             <span className="cover-stamp-line" />
             {data.date}
             <span className="cover-stamp-line" />
           </motion.div>
 
-          <motion.h1
-            className="cover-headline"
-            initial={{ opacity: 0, y: 36 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.9, ease, delay: 0.4 }}
-          >
-            {data.headline.split("\n").map((line, i) =>
-              i === 1
-                ? <span key={i}><br /><em>{line}</em></span>
-                : <span key={i}>{line}</span>
-            )}
-          </motion.h1>
+          {/* Headline — each word flies in */}
+          <h1 className="cover-headline" style={{ overflow: 'visible' }}>
+            {data.headline.split(/\s+/).map((word, i) => (
+              <motion.span
+                key={i}
+                style={{ display: 'inline-block', marginRight: '0.22em' }}
+                initial={{ opacity: 0, y: 60, filter: 'blur(8px)' }}
+                animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                transition={{ duration: 1.1, ease: easeOut, delay: 0.6 + i * 0.14 }}
+              >
+                {word}
+              </motion.span>
+            ))}
+          </h1>
 
+          {/* Tagline — graceful blur-up */}
           <motion.p
             className="cover-tagline"
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.8, ease, delay: 0.65 }}
+            initial={{ opacity: 0, y: 30, filter: 'blur(6px)' }}
+            animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+            transition={{ duration: 1.1, ease: easeOut, delay: 1.0 }}
           >
             {data.tagline}
           </motion.p>
 
-          <motion.p
+          {/* Names with slanted hearts on left and right */}
+          <motion.div
             className="cover-names"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.6, delay: 0.9 }}
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 1.2, delay: 1.5 }}
           >
-            {data.coupleNames}
-          </motion.p>
+            <span className="cover-heart left">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+              </svg>
+            </span>
+            <span className="cover-names-text">{data.coupleNames}</span>
+            <span className="cover-heart right">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+              </svg>
+            </span>
+          </motion.div>
 
           {/* Scroll cue */}
           <motion.div
             className="cover-scroll-indicator"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            transition={{ delay: 1.4, duration: 0.7 }}
+            transition={{ delay: 2.0, duration: 0.8 }}
           >
             <motion.div
               className="scroll-indicator-line"
-              animate={{ height: [32, 56, 32] }}
-              transition={{ repeat: Infinity, duration: 2.2, ease: "easeInOut" }}
+              animate={{ height: [32, 60, 32] }}
+              transition={{ repeat: Infinity, duration: 2.4, ease: "easeInOut" }}
             />
           </motion.div>
         </section>
@@ -488,27 +602,27 @@ function StoryTemplate(props: StoryTemplateProps) {
         <ChapterDivider label="Chapter One" />
 
         <section id="s-ch1">
-          <motion.span className="ch-eyebrow" {...fadeUp(0)}>
+          <motion.span className="ch-eyebrow" {...slideIn(0, 'left')}>
             01 — The day we met
           </motion.span>
-          <motion.h2 className="ch-title" {...fadeUp(0.1)}>
-            Where it all began.
-          </motion.h2>
-          <motion.p className="ch-body" {...fadeUp(0.2)}>
-            {data.metStory}
-          </motion.p>
+          <AnimatedWords text="Where it all began." className="ch-title" delay={0.1} as="h2" />
+          <AnimatedWords text={data.metStory} className="ch-body" delay={0.2} />
 
           <div className="ch1-photos">
-            <motion.div {...scaleReveal(0.1)}>
+            <motion.div {...scaleReveal(0.15)} style={{ rotate: '-1.8deg', transformOrigin: 'center bottom' }}>
               <PreviewPhotoSlot
                 src={photos.photo1}
                 onUpload={(url) => onPhotoUpload("photo1", url)}
+                sessionId={sessionId}
+                isViewMode={isViewMode}
               />
             </motion.div>
-            <motion.div {...scaleReveal(0.25)}>
+            <motion.div {...scaleReveal(0.35)} style={{ rotate: '2.2deg', transformOrigin: 'center bottom' }}>
               <PreviewPhotoSlot
                 src={photos.photo2}
                 onUpload={(url) => onPhotoUpload("photo2", url)}
+                sessionId={sessionId}
+                isViewMode={isViewMode}
               />
             </motion.div>
           </div>
@@ -518,31 +632,34 @@ function StoryTemplate(props: StoryTemplateProps) {
         <ChapterDivider label="Chapter Two" />
 
         <section id="s-ch2">
-          <motion.span className="ch-eyebrow" {...fadeUp(0)}>
+          <motion.span className="ch-eyebrow" {...slideIn(0, 'right')}>
             02 — Our moments
           </motion.span>
-          <motion.h2 className="ch-title" {...fadeUp(0.1)}>
-            A thousand little memories.
-          </motion.h2>
+          <AnimatedWords text="A thousand little memories." className="ch-title" delay={0.1} as="h2" />
           <motion.p className="ch-body" {...fadeUp(0.2)}>
             Every snapshot I keep coming back to. Every ordinary, extraordinary day.
           </motion.p>
 
           <div className="ch2-photos">
-            {(["photo1", "photo2", "photo3"] as (keyof Photos)[]).map((k, i) => (
-              <motion.div key={k} {...scaleReveal(i * 0.12)}>
-                <PreviewPhotoSlot
-                  src={photos[k]}
-                  onUpload={(url) => onPhotoUpload(k, url)}
-                />
-                <motion.p
-                  className="photo-caption"
-                  {...fadeIn(i * 0.12 + 0.2)}
-                >
-                  {[data.caption1, data.caption2, data.caption3][i]}
-                </motion.p>
-              </motion.div>
-            ))}
+            {(["photo3", "photo4", "photo5"] as (keyof Photos)[]).map((k, i) => {
+              const rotations = ['-2.5deg', '0deg', '2.5deg'];
+              return (
+                <motion.div key={k} {...scaleReveal(i * 0.18)} style={{ rotate: rotations[i], transformOrigin: 'center bottom' }}>
+                  <PreviewPhotoSlot
+                    src={photos[k]}
+                    onUpload={(url) => onPhotoUpload(k, url)}
+                    sessionId={sessionId}
+                    isViewMode={isViewMode}
+                  />
+                  <motion.p
+                    className="photo-caption"
+                    {...fadeIn(i * 0.18 + 0.3)}
+                  >
+                    {[data.caption1, data.caption2, data.caption3][i]}
+                  </motion.p>
+                </motion.div>
+              );
+            })}
           </div>
         </section>
 
@@ -550,19 +667,17 @@ function StoryTemplate(props: StoryTemplateProps) {
         <ChapterDivider label="Chapter Three" />
 
         <section id="s-ch3">
-          <motion.span className="ch-eyebrow" {...fadeUp(0)}>
+          <motion.span className="ch-eyebrow" {...slideIn(0, 'left')}>
             03 — A love note
           </motion.span>
-          <motion.h2 className="ch-title" {...fadeUp(0.1)}>
-            Words I mean more than anything.
-          </motion.h2>
+          <AnimatedWords text="Words I mean more than anything." className="ch-title" delay={0.12} as="h2" />
 
           <motion.div
             className="love-note-card"
-            initial={{ opacity: 0, y: 40 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, amount: 0.15 }}
-            transition={{ duration: 0.9, ease, delay: 0.15 }}
+            initial={{ opacity: 0, y: 60, scale: 0.97 }}
+            whileInView={{ opacity: 1, y: 0, scale: 1 }}
+            viewport={{ once: true, amount: 0.12 }}
+            transition={{ duration: 1.1, ease: easeOut, delay: 0.2 }}
           >
             <p className="love-note-text">{data.loveNote}</p>
             <p className="love-note-sig">— {data.signOff}</p>
@@ -573,19 +688,17 @@ function StoryTemplate(props: StoryTemplateProps) {
         <ChapterDivider label="Chapter Four" />
 
         <section id="s-ch4">
-          <motion.span className="ch-eyebrow" {...fadeUp(0)}>
+          <motion.span className="ch-eyebrow" {...slideIn(0, 'right')}>
             04 — Our song
           </motion.span>
-          <motion.h2 className="ch-title" {...fadeUp(0.1)}>
-            Play it. You&apos;ll know why.
-          </motion.h2>
+          <AnimatedWords text="Play it. You'll know why." className="ch-title" delay={0.1} as="h2" />
 
           <motion.div
             className="song-card"
-            initial={{ opacity: 0, x: 50 }}
-            whileInView={{ opacity: 1, x: 0 }}
-            viewport={{ once: true, amount: 0.1 }}
-            transition={{ duration: 0.85, ease, delay: 0.1 }}
+            initial={{ opacity: 0, y: 50, scale: 0.96 }}
+            whileInView={{ opacity: 1, y: 0, scale: 1 }}
+            viewport={{ once: true, amount: 0.08 }}
+            transition={{ duration: 1.1, ease: easeOut, delay: 0.15 }}
           >
             <div className="song-glow" />
 
@@ -652,15 +765,13 @@ function StoryTemplate(props: StoryTemplateProps) {
         </section>
 
         {/* ============================== CLOSING ============================== */}
-        <ChapterDivider label="Fin" />
+        <ChapterDivider label="Finally" />
 
         <section id="s-closing" className="chapter-closing">
-          <motion.span className="ch-eyebrow" {...fadeUp(0)}>
+          <motion.span className="ch-eyebrow" {...slideIn(0, 'left')}>
             05 — Until forever
           </motion.span>
-          <motion.h2 className="ch-title" {...fadeUp(0.1)}>
-            The end. And the beginning.
-          </motion.h2>
+          <AnimatedWords text="The end. And the beginning." className="ch-title" delay={0.12} as="h2" />
 
           <div style={{ marginTop: 36, textAlign: "center" }}>
             <motion.p className="closing-poem" {...fadeUp(0.2, 24)}>
@@ -679,7 +790,7 @@ function StoryTemplate(props: StoryTemplateProps) {
                 initial={{ scaleX: 0 }}
                 whileInView={{ scaleX: 1 }}
                 viewport={{ once: true, amount: 0.5 }}
-                transition={{ delay: 0.7, duration: 0.6, ease }}
+                transition={{ delay: 0.7, duration: 0.8, ease }}
                 style={{ transformOrigin: "right center" }}
               />
               <span className="closing-ornament-heart">♡</span>
@@ -688,12 +799,12 @@ function StoryTemplate(props: StoryTemplateProps) {
                 initial={{ scaleX: 0 }}
                 whileInView={{ scaleX: 1 }}
                 viewport={{ once: true, amount: 0.5 }}
-                transition={{ delay: 0.7, duration: 0.6, ease }}
+                transition={{ delay: 0.7, duration: 0.8, ease }}
                 style={{ transformOrigin: "left center" }}
               />
             </motion.div>
 
-            <motion.p className="closing-from" {...fadeIn(0.9)}>
+            <motion.p className="closing-from" {...fadeIn(1.0)}>
               {data.closingFrom}
             </motion.p>
           </div>
@@ -709,10 +820,18 @@ function StoryTemplate(props: StoryTemplateProps) {
    ============================================================ */
 export default function GFDayPage() {
   const [data,         setData]         = useState<TemplateData>(DEFAULT_DATA);
-  const [photos,       setPhotos]       = useState<Photos>({ photo1: null, photo2: null, photo3: null });
+  const [photos, setPhotos] = useState<Photos>({
+    photo1: null,
+    photo2: null,
+    photo3: null,
+    photo4: null,
+    photo5: null,
+  });
   const [accent,       setAccent]       = useState("#C44B6A");
   const [openSection,  setOpenSection]  = useState<string | null>("cover");
   const [fullscreen,   setFullscreen]   = useState(false);
+  const [checkingOut,  setCheckingOut]  = useState(false);
+  const [sessionId]    = useState(() => uuidv4());
 
   /* Music */
   const [musicSrc,    setMusicSrc]    = useState<string | null>(null);
@@ -722,10 +841,16 @@ export default function GFDayPage() {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration,    setDuration]    = useState(0);
 
+  const ytPlayerRef  = useRef<YouTubePlayer | null>(null);
   const audioRef     = useRef<HTMLAudioElement | null>(null);
   const rafRef       = useRef<number | null>(null);
-  const musicFileRef = useRef<HTMLInputElement>(null);
   const previewRef   = useRef<HTMLDivElement>(null);
+  const musicFileRef = useRef<HTMLInputElement>(null);
+  
+  const [uploadingMusic, setUploadingMusic] = useState(false);
+  const [musicTab, setMusicTab] = useState<"youtube" | "file">("youtube");
+
+  const isYouTube = musicSrc && musicSrc.length === 11 && !musicSrc.includes('/');
 
   /* Accent CSS var */
   useEffect(() => {
@@ -734,33 +859,49 @@ export default function GFDayPage() {
 
   /* Volume */
   useEffect(() => {
-    if (audioRef.current) audioRef.current.volume = volume;
-  }, [volume]);
+    if (isYouTube && ytPlayerRef.current) ytPlayerRef.current.setVolume(volume * 100);
+    else if (audioRef.current) audioRef.current.volume = volume;
+  }, [volume, isYouTube]);
 
   /* Tick RAF */
-  const tick = useCallback(() => {
-    if (!audioRef.current) return;
-    setCurrentTime(audioRef.current.currentTime);
+  const tick = useCallback(async () => {
+    if (isYouTube) {
+      if (!ytPlayerRef.current) return;
+      try {
+        const t = await ytPlayerRef.current.getCurrentTime();
+        setCurrentTime(t || 0);
+      } catch (e) {}
+    } else {
+      if (!audioRef.current) return;
+      setCurrentTime(audioRef.current.currentTime || 0);
+    }
     rafRef.current = requestAnimationFrame(tick);
-  }, []);
+  }, [isYouTube]);
 
   /* Play / Pause */
   const togglePlay = useCallback(() => {
-    if (!audioRef.current || !musicSrc) return;
-    if (playing) {
-      audioRef.current.pause();
-      setPlaying(false);
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    if (!musicSrc) return;
+    if (isYouTube) {
+      if (!ytPlayerRef.current) return;
+      if (playing) ytPlayerRef.current.pauseVideo();
+      else ytPlayerRef.current.playVideo();
     } else {
-      audioRef.current.play();
-      setPlaying(true);
-      rafRef.current = requestAnimationFrame(tick);
+      if (!audioRef.current) return;
+      if (playing) {
+        audioRef.current.pause();
+        setPlaying(false);
+        if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      } else {
+        audioRef.current.play();
+        setPlaying(true);
+        rafRef.current = requestAnimationFrame(tick);
+      }
     }
-  }, [playing, musicSrc, tick]);
+  }, [playing, musicSrc, isYouTube, tick]);
 
-  /* Auto-play when music loads */
+  /* Auto-play when local music loads */
   useEffect(() => {
-    if (!musicSrc || !audioRef.current) return;
+    if (!musicSrc || isYouTube || !audioRef.current) return;
     audioRef.current.load();
     const onMeta = () => {
       setDuration(audioRef.current?.duration || 0);
@@ -773,33 +914,57 @@ export default function GFDayPage() {
     };
     audioRef.current.addEventListener("loadedmetadata", onMeta);
     return () => audioRef.current?.removeEventListener("loadedmetadata", onMeta);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [musicSrc]);
+  }, [musicSrc, isYouTube, tick]);
 
   useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
 
-  /* Music upload */
-  const handleMusicFile = (e: ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0];
-    if (!f) return;
-    if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    setMusicSrc(URL.createObjectURL(f));
-    setMusicName(f.name.replace(/\.[^/.]+$/, ""));
-    setPlaying(false);
-    setCurrentTime(0);
-  };
-
   const removeMusic = () => {
-    audioRef.current?.pause();
+    if (isYouTube && ytPlayerRef.current) ytPlayerRef.current.pauseVideo();
+    else if (audioRef.current) audioRef.current.pause();
+    
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     setMusicSrc(null); setMusicName("");
     setPlaying(false); setCurrentTime(0); setDuration(0);
+    ytPlayerRef.current = null;
   };
 
   const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!audioRef.current || !duration) return;
+    if (!duration) return;
     const r = e.currentTarget.getBoundingClientRect();
-    audioRef.current.currentTime = ((e.clientX - r.left) / r.width) * duration;
+    const newTime = ((e.clientX - r.left) / r.width) * duration;
+    
+    if (isYouTube && ytPlayerRef.current) {
+      ytPlayerRef.current.seekTo(newTime, true);
+    } else if (audioRef.current) {
+      audioRef.current.currentTime = newTime;
+    }
+    setCurrentTime(newTime);
+  };
+
+  const handleMusicUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    setUploadingMusic(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', f);
+      formData.append('sessionId', sessionId);
+      const res = await fetch('/api/upload', { method: 'POST', body: formData });
+      const data = await res.json();
+      if (data.url) {
+        if (rafRef.current) cancelAnimationFrame(rafRef.current);
+        setMusicSrc(data.url);
+        setMusicName(f.name.replace(/\.[^/.]+$/, ""));
+        setPlaying(false);
+        setCurrentTime(0);
+      } else {
+        alert(data.error || 'Upload failed');
+      }
+    } catch (err) {
+      alert('Upload failed');
+    } finally {
+      setUploadingMusic(false);
+    }
   };
 
   /* Derived */
@@ -814,6 +979,32 @@ export default function GFDayPage() {
     setPhotos((p) => ({ ...p, [k]: url }));
 
   const toggle = (id: string) => setOpenSection((p) => p === id ? null : id);
+
+  const handleCheckout = async () => {
+    setCheckingOut(true);
+    try {
+      const res = await fetch('/api/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data, photos, musicSrc })
+      });
+      const json = await res.json();
+      if (json.authorizationUrl) {
+        window.location.href = json.authorizationUrl;
+      } else {
+        alert(json.error || 'Checkout failed');
+        setCheckingOut(false);
+      }
+    } catch (e) {
+      alert('Checkout error');
+      setCheckingOut(false);
+    }
+  };
+
+  const scrollTo = (id: string) => {
+    const el = document.getElementById(id);
+    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   /* Shared story props */
   const storyProps: StoryTemplateProps = {
@@ -831,7 +1022,32 @@ export default function GFDayPage() {
      ============================================================ */
   return (
     <>
-      {musicSrc && <audio ref={audioRef} src={musicSrc} loop preload="metadata" />}
+      {musicSrc && isYouTube && (
+        <div style={{ position: 'absolute', width: 0, height: 0, overflow: 'hidden' }}>
+          <YouTube
+            videoId={musicSrc}
+            opts={{ height: '0', width: '0', playerVars: { autoplay: 1, controls: 0 } }}
+            onReady={async (e: YouTubeEvent) => {
+              ytPlayerRef.current = e.target;
+              try {
+                const dur = await e.target.getDuration();
+                setDuration(dur);
+              } catch (e) {}
+              e.target.setVolume(volume * 100);
+              e.target.playVideo();
+            }}
+            onPlay={() => {
+              setPlaying(true);
+              if (!rafRef.current) rafRef.current = requestAnimationFrame(tick);
+            }}
+            onPause={() => setPlaying(false)}
+            onEnd={(e: YouTubeEvent) => e.target.playVideo()}
+          />
+        </div>
+      )}
+      {musicSrc && !isYouTube && (
+        <audio ref={audioRef} src={musicSrc} loop preload="metadata" />
+      )}
 
       {/* Fullscreen */}
       <AnimatePresence>
@@ -937,19 +1153,19 @@ export default function GFDayPage() {
                           <>
                             <div>
                               <label className="field-label" htmlFor="inp-names">Names</label>
-                              <input id="inp-names" className="text-input" value={data.coupleNames} onChange={set("coupleNames")} placeholder="You & Her name" />
+                              <input id="inp-names" className="text-input" value={data.coupleNames} onChange={set("coupleNames")} onFocus={() => scrollTo(`s-${sec.id}`)} placeholder="You & Her name" />
                             </div>
                             <div>
                               <label className="field-label" htmlFor="inp-headline">Headline</label>
-                              <textarea id="inp-headline" className="text-input" rows={2} value={data.headline} onChange={set("headline")} placeholder="Two-line headline…" />
+                              <textarea id="inp-headline" className="text-input" rows={2} value={data.headline} onChange={set("headline")} onFocus={() => scrollTo(`s-${sec.id}`)} placeholder="Two-line headline…" />
                             </div>
                             <div>
                               <label className="field-label" htmlFor="inp-tagline">Tagline</label>
-                              <textarea id="inp-tagline" className="text-input" rows={2} value={data.tagline} onChange={set("tagline")} placeholder="One beautiful line…" />
+                              <textarea id="inp-tagline" className="text-input" rows={2} value={data.tagline} onChange={set("tagline")} onFocus={() => scrollTo(`s-${sec.id}`)} placeholder="One beautiful line…" />
                             </div>
                             <div>
                               <label className="field-label" htmlFor="inp-date">Date</label>
-                              <input id="inp-date" className="text-input" value={data.date} onChange={set("date")} placeholder="August 1st · Girlfriend's Day" />
+                              <input id="inp-date" className="text-input" value={data.date} onChange={set("date")} onFocus={() => scrollTo(`s-${sec.id}`)} placeholder="August 1st · Girlfriend's Day" />
                             </div>
                           </>
                         )}
@@ -959,13 +1175,13 @@ export default function GFDayPage() {
                           <>
                             <div>
                               <label className="field-label" htmlFor="inp-met">Your Story</label>
-                              <textarea id="inp-met" className="text-input" rows={4} value={data.metStory} onChange={set("metStory")} placeholder="How did you meet…" />
+                              <textarea id="inp-met" className="text-input" rows={4} value={data.metStory} onChange={set("metStory")} onFocus={() => scrollTo(`s-${sec.id}`)} placeholder="How did you meet…" />
                             </div>
                             <div>
                               <span className="field-label">Photos</span>
                               <div className="photo-slots-grid">
-                                <EditorPhotoSlot src={photos.photo1} onUpload={(u) => setPhoto("photo1", u)} />
-                                <EditorPhotoSlot src={photos.photo2} onUpload={(u) => setPhoto("photo2", u)} />
+                                <EditorPhotoSlot src={photos.photo1} onUpload={(u) => setPhoto("photo1", u)} sessionId={sessionId} />
+                                <EditorPhotoSlot src={photos.photo2} onUpload={(u) => setPhoto("photo2", u)} sessionId={sessionId} />
                               </div>
                             </div>
                           </>
@@ -977,15 +1193,15 @@ export default function GFDayPage() {
                             <div>
                               <span className="field-label">Moment Photos</span>
                               <div className="photo-slots-grid three">
-                                <EditorPhotoSlot src={photos.photo1} onUpload={(u) => setPhoto("photo1", u)} />
-                                <EditorPhotoSlot src={photos.photo2} onUpload={(u) => setPhoto("photo2", u)} />
-                                <EditorPhotoSlot src={photos.photo3} onUpload={(u) => setPhoto("photo3", u)} />
+                                <EditorPhotoSlot src={photos.photo3} onUpload={(u) => setPhoto("photo3", u)} sessionId={sessionId} />
+                                <EditorPhotoSlot src={photos.photo4} onUpload={(u) => setPhoto("photo4", u)} sessionId={sessionId} />
+                                <EditorPhotoSlot src={photos.photo5} onUpload={(u) => setPhoto("photo5", u)} sessionId={sessionId} />
                               </div>
                             </div>
                             {(["caption1", "caption2", "caption3"] as const).map((k, i) => (
                               <div key={k}>
                                 <label className="field-label" htmlFor={`inp-${k}`}>Caption {i + 1}</label>
-                                <input id={`inp-${k}`} className="text-input" value={data[k]} onChange={set(k)} placeholder="A sweet caption…" />
+                                <input id={`inp-${k}`} className="text-input" value={data[k]} onChange={set(k)} onFocus={() => scrollTo(`s-${sec.id}`)} placeholder="A sweet caption…" />
                               </div>
                             ))}
                           </>
@@ -996,11 +1212,11 @@ export default function GFDayPage() {
                           <>
                             <div>
                               <label className="field-label" htmlFor="inp-note">The Note</label>
-                              <textarea id="inp-note" className="text-input" rows={5} value={data.loveNote} onChange={set("loveNote")} placeholder="Write from the heart…" />
+                              <textarea id="inp-note" className="text-input" rows={5} value={data.loveNote} onChange={set("loveNote")} onFocus={() => scrollTo(`s-${sec.id}`)} placeholder="Write from the heart…" />
                             </div>
                             <div>
                               <label className="field-label" htmlFor="inp-signoff">Sign-off</label>
-                              <input id="inp-signoff" className="text-input" value={data.signOff} onChange={set("signOff")} placeholder="yours, always" />
+                              <input id="inp-signoff" className="text-input" value={data.signOff} onChange={set("signOff")} onFocus={() => scrollTo(`s-${sec.id}`)} placeholder="yours, always" />
                             </div>
                           </>
                         )}
@@ -1009,21 +1225,47 @@ export default function GFDayPage() {
                         {sec.id === "ch4" && (
                           <>
                             {!musicSrc ? (
-                              <div
-                                className="music-dropzone"
-                                onClick={() => musicFileRef.current?.click()}
-                                role="button" tabIndex={0}
-                                onKeyDown={(e) => e.key === "Enter" && musicFileRef.current?.click()}
-                                id="music-dropzone"
-                              >
-                                <div className="music-dropzone-icon"><MusicIcon /></div>
-                                <p className="music-dropzone-text">Click to upload a song</p>
-                                <p className="music-dropzone-sub">MP3 · WAV · M4A · FLAC</p>
-                                <input
-                                  ref={musicFileRef} type="file" accept="audio/*"
-                                  style={{ display: "none" }} onChange={handleMusicFile}
-                                  id="music-file-input"
-                                />
+                              <div className="music-youtube-input" style={{ background: '#f6f5f3', padding: '16px', borderRadius: '12px', border: '1px dashed var(--ink-ghost)', textAlign: 'center' }}>
+                                <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', justifyContent: 'center' }}>
+                                  <button onClick={() => setMusicTab("youtube")} style={{ padding: '4px 12px', borderRadius: '20px', fontSize: '12px', background: musicTab === 'youtube' ? 'var(--ink)' : 'transparent', color: musicTab === 'youtube' ? 'white' : 'var(--ink)' }}>YouTube</button>
+                                  <button onClick={() => setMusicTab("file")} style={{ padding: '4px 12px', borderRadius: '20px', fontSize: '12px', background: musicTab === 'file' ? 'var(--ink)' : 'transparent', color: musicTab === 'file' ? 'white' : 'var(--ink)' }}>Upload File</button>
+                                </div>
+                                {musicTab === "youtube" && (
+                                  <>
+                                    <input
+                                      id="inp-yt" className="text-input"
+                                      placeholder="Paste YouTube or YT Music URL..."
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          const val = e.currentTarget.value;
+                                          const match = val.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([^&?]{11})/);
+                                          if (match) {
+                                            setMusicSrc(match[1]);
+                                            setMusicName("YouTube Track");
+                                          } else {
+                                            alert("Invalid YouTube URL");
+                                          }
+                                        }
+                                      }}
+                                    />
+                                    <p style={{ fontSize: '11px', color: 'var(--ink-ghost)', marginTop: '8px' }}>Press Enter to load the song</p>
+                                  </>
+                                )}
+                                {musicTab === "file" && (
+                                  <>
+                                    <button
+                                      onClick={() => musicFileRef.current?.click()}
+                                      disabled={uploadingMusic}
+                                      style={{ padding: '8px 16px', borderRadius: '8px', background: 'var(--ink-faint)', color: 'var(--ink)', fontSize: '14px', width: '100%' }}
+                                    >
+                                      {uploadingMusic ? 'Uploading...' : 'Choose MP3 File'}
+                                    </button>
+                                    <input
+                                      ref={musicFileRef} type="file" accept="audio/*"
+                                      style={{ display: "none" }} onChange={handleMusicUpload}
+                                    />
+                                  </>
+                                )}
                               </div>
                             ) : (
                               <div className="music-loaded">
@@ -1068,11 +1310,11 @@ export default function GFDayPage() {
                             )}
                             <div>
                               <label className="field-label" htmlFor="inp-song-title">Display Name</label>
-                              <input id="inp-song-title" className="text-input" value={data.songTitle} onChange={set("songTitle")} placeholder="Our Song" />
+                              <input id="inp-song-title" className="text-input" value={data.songTitle} onChange={set("songTitle")} onFocus={() => scrollTo(`s-${sec.id}`)} placeholder="Our Song" />
                             </div>
                             <div>
                               <label className="field-label" htmlFor="inp-song-artist">Artist</label>
-                              <input id="inp-song-artist" className="text-input" value={data.songArtist} onChange={set("songArtist")} placeholder="Artist name…" />
+                              <input id="inp-song-artist" className="text-input" value={data.songArtist} onChange={set("songArtist")} onFocus={() => scrollTo(`s-${sec.id}`)} placeholder="Artist name…" />
                             </div>
                           </>
                         )}
@@ -1082,11 +1324,11 @@ export default function GFDayPage() {
                           <>
                             <div>
                               <label className="field-label" htmlFor="inp-poem">Poem / Message</label>
-                              <textarea id="inp-poem" className="text-input" rows={7} value={data.closingPoem} onChange={set("closingPoem")} placeholder="A poem, a quote, or your own words…" />
+                              <textarea id="inp-poem" className="text-input" rows={7} value={data.closingPoem} onChange={set("closingPoem")} onFocus={() => scrollTo(`s-${sec.id}`)} placeholder="A poem, a quote, or your own words…" />
                             </div>
                             <div>
                               <label className="field-label" htmlFor="inp-closing-from">Closing Line</label>
-                              <input id="inp-closing-from" className="text-input" value={data.closingFrom} onChange={set("closingFrom")} placeholder="With all my love ♡" />
+                              <input id="inp-closing-from" className="text-input" value={data.closingFrom} onChange={set("closingFrom")} onFocus={() => scrollTo(`s-${sec.id}`)} placeholder="With all my love ♡" />
                             </div>
                           </>
                         )}
@@ -1099,15 +1341,24 @@ export default function GFDayPage() {
             ))}
           </div>
 
-          <div className="editor-footer">
+          <div className="editor-footer" style={{ display: 'flex', gap: '12px' }}>
             <button
               className="preview-cta-btn"
               onClick={() => setFullscreen(true)}
+              style={{ flex: 1, background: 'transparent', border: '1px solid var(--ed-border-hi)', color: 'var(--ed-text)' }}
               id="btn-fullscreen"
               aria-label="Fullscreen preview"
             >
               <FsIcon />
-              Preview Full Story
+              Preview
+            </button>
+            <button
+              className="preview-cta-btn"
+              style={{ flex: 2 }}
+              onClick={handleCheckout}
+              disabled={checkingOut}
+            >
+              {checkingOut ? 'Processing...' : 'Finish (Test Mode)'}
             </button>
           </div>
         </aside>
@@ -1149,6 +1400,21 @@ export default function GFDayPage() {
           <StoryTemplate {...storyProps} />
         </main>
       </div>
+
+      <AnimatePresence>
+        {musicSrc && (
+          <motion.button
+            className="floating-play-btn"
+            initial={{ opacity: 0, scale: 0.8, y: 20 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.8, y: 20 }}
+            onClick={togglePlay}
+            aria-label={playing ? "Pause global music" : "Play global music"}
+          >
+            {playing ? <PauseIcon size={24} /> : <PlayIcon size={24} />}
+          </motion.button>
+        )}
+      </AnimatePresence>
     </>
   );
 }
